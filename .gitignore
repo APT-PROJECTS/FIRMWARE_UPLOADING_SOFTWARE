@@ -1,3 +1,7 @@
 uploads/*
 !uploads/.gitkeep
 __pycache__/
+build/
+dist/
+installer/Output/
+.venv/

@@ -1,4 +1,6 @@
-# Requires Python 3.10 or newer.
+# Requires Python 3.10 or newer (CI builds with 3.12).
 Flask>=3.0,<4.0
 pyserial>=3.5,<4.0
 qrcode[pil]>=8.0,<9.0
+# Native desktop window. On Windows this uses the Edge WebView2 runtime.
+pywebview>=6.0,<7.0

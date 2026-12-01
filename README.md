@@ -4,13 +4,27 @@ Offline Flask service tool for programming supported PIC32MK and PIC32AK applica
 
 ## Run
 
+Desktop window (same as the installed app):
+
 ```powershell
-cd firmware_upload_software
 python -m pip install -r requirements.txt
-python app.py
+python desktop.py
 ```
 
-Open `http://127.0.0.1:5000` in a browser, choose the Waveshare COM port and CAN bitrate, then connect.
+Browser only (development): `python app.py`, then open `http://127.0.0.1:5000`.
+`python desktop.py --no-window` serves without opening a window.
+
+Choose the Waveshare COM port and CAN bitrate, then connect. Only one copy of the app can run at a time.
+
+## Build the Windows installer
+
+Requires Python 3.12 and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`iscc` on PATH):
+
+```powershell
+.\scripts\build_windows.ps1 -Version 1.2.0
+```
+
+This runs PyInstaller (`firmware_uploader.spec`) and then Inno Setup, producing `installer\Output\FirmwareUploader-Setup-<version>.exe`. The app version lives in `version.py`. The installer is per-user (no administrator rights needed). The app needs the Microsoft Edge WebView2 runtime, which is included with Windows 11 and current Windows 10.
 
 ## Update sequence
 
@@ -20,4 +34,4 @@ Use **Force update** when the normal application cannot accept the bootloader-ju
 
 Each request that expects an acknowledgement retries up to five times. The CAN log filters to bootloader IDs `0x0B0` (host) and `0x0B1` (controller), retaining the most recent 1,200 entries. The final application jump intentionally has no retry because the controller resets before it can acknowledge that frame.
 
-The uploader follows the CAN protocol in this repository's `src/middleware/boot_handler.[ch]`. Firmware files are stored temporarily in the local `uploads` folder and are excluded from Git.
+The uploader follows the CAN protocol in this repository's `src/middleware/boot_handler.[ch]`. Firmware files are stored temporarily in the per-user data folder (`%LOCALAPPDATA%\AproposDriveFirmwareUploader\uploads` on Windows) and are deleted when cleared or on the next start.

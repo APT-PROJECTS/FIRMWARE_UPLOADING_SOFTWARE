@@ -14,12 +14,24 @@ from flask import Flask, Response, jsonify, render_template, request
 from serial.tools import list_ports
 from werkzeug.utils import secure_filename
 
+from paths import resource_dir, user_data_dir
+from version import __version__
 from waveshare_can import CanFrame, WaveshareCANA
 
 
-BASE_DIR = Path(__file__).resolve().parent
-UPLOAD_DIR = BASE_DIR / "uploads"
-UPLOAD_DIR.mkdir(exist_ok=True)
+RESOURCE_DIR = resource_dir()
+UPLOAD_DIR = user_data_dir() / "uploads"
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def purge_stale_uploads() -> None:
+    """Firmware copies are temporary; remove any left by a previous session."""
+    for leftover in UPLOAD_DIR.glob("*"):
+        if leftover.is_file():
+            leftover.unlink(missing_ok=True)
+
+
+purge_stale_uploads()
 
 # PIC32AK bootloader CAN protocol, defined in src/middleware/boot.[ch].
 BOOT_CAN_ID_HOST = 0x0B0
@@ -75,7 +87,11 @@ MODEL_NUMBER_FIELDS = ("version_code", "application_type")
 SERIAL_NUMBER_FIELDS = ("ems", "year_month", "batch_number", "sequence_number")
 EXPECTED_STAY_IN_BOOT_REPLY = bytes([CMD_STAY_IN_BOOT, 0, 0, CAN_SUCCESS << CAN_STATUS_SHIFT, 0, 0, 0, 0])
 
-app = Flask(__name__)
+app = Flask(
+    __name__,
+    template_folder=str(RESOURCE_DIR / "templates"),
+    static_folder=str(RESOURCE_DIR / "static"),
+)
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024  # The controller application area is below 1 MiB.
 
 
@@ -612,6 +628,11 @@ class UploadService:
 
 
 service = UploadService()
+
+
+@app.context_processor
+def inject_version():
+    return {"app_version": __version__}
 
 
 @app.get("/")
