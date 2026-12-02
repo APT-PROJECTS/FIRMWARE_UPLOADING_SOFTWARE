@@ -355,17 +355,35 @@ class UpdateManager:
             raise UpdateBusy("Finish the active controller operation before installing the update")
         path: Path = pending["path"]
         # Re-check the file right before running it; it sat on disk since download.
-        if not path.is_file() or sha256_file(path) != pending["sha256"]:
-            path.unlink(missing_ok=True)
-            self._set(state="error", progress=0, message="The downloaded update is damaged. Download it again.")
-            raise UpdateError("The downloaded update failed its integrity check")
-        self._launcher(path)
+        try:
+            intact = path.is_file() and sha256_file(path) == pending["sha256"]
+        except OSError:
+            intact = False
+        if not intact:
+            self._discard(path)
+            message = "The downloaded update is missing or damaged. Antivirus software may have removed it. Download it again."
+            self._set(state="error", progress=0, message=message)
+            raise UpdateError(message)
+        try:
+            self._launcher(path)
+        except OSError:
+            self._discard(path)
+            message = "Windows could not start the installer. Antivirus software may have blocked it."
+            self._set(state="error", progress=0, message=message)
+            raise UpdateError(message)
         self._set(state="installing", message="Installing update. The app will restart.")
         try:
             self._release_hook()
         finally:
             threading.Timer(1.0, self._exit_hook).start()
         return self.state()
+
+    @staticmethod
+    def _discard(path: Path) -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     # ---- housekeeping --------------------------------------------------
     def _cleanup_old_installers(self) -> None:

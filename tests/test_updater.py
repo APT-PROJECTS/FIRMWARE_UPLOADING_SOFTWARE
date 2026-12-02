@@ -231,6 +231,39 @@ class DownloadInstallTests(UpdaterTestCase):
             mgr.install()
         self.assertEqual(self.launched, [])
 
+    def _ready_manager(self):
+        self.publish("1.2.0")
+        mgr = self.manager()
+        mgr.check(manual=True)
+        mgr.start_download()
+        self.wait_for(mgr, "ready")
+        return mgr
+
+    def test_installer_blocked_by_antivirus_gives_clear_error_and_allows_retry(self):
+        mgr = self._ready_manager()
+
+        def blocked(path):
+            raise OSError(225, "Operation did not complete successfully because the file contains a virus")
+
+        mgr._launcher = blocked
+        with self.assertRaises(UpdateError) as caught:
+            mgr.install()
+        self.assertIn("Antivirus", str(caught.exception))
+        state = mgr.state()
+        self.assertEqual(state["state"], "error")
+        self.assertNotIn("WinError", state["message"])
+        mgr.start_download()                                   # "Try again" downloads a fresh copy
+        self.assertEqual(self.wait_for(mgr, "ready", "error")["state"], "ready")
+
+    def test_installer_removed_by_antivirus_is_reported(self):
+        mgr = self._ready_manager()
+        next((self.data / "updates").glob("*.exe")).unlink()   # quarantined
+        with self.assertRaises(UpdateError) as caught:
+            mgr.install()
+        self.assertIn("Antivirus", str(caught.exception))
+        self.assertEqual(self.launched, [])
+        self.assertEqual(mgr.state()["state"], "error")
+
     def test_existing_download_is_reused(self):
         self.publish("1.2.0")
         first = self.manager()
