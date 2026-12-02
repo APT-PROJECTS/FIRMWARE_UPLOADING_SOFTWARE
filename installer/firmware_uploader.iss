@@ -44,3 +44,5 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+; In-app updates run the installer silently: reopen the app when it finishes.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent

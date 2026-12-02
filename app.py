@@ -8,6 +8,7 @@ from collections import deque
 from io import BytesIO
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlparse
 
 import qrcode
 from flask import Flask, Response, jsonify, render_template, request
@@ -15,6 +16,7 @@ from serial.tools import list_ports
 from werkzeug.utils import secure_filename
 
 from paths import resource_dir, user_data_dir
+from updater import UpdateBusy, UpdateError, UpdateManager
 from version import __version__
 from waveshare_can import CanFrame, WaveshareCANA
 
@@ -628,6 +630,11 @@ class UploadService:
 
 
 service = UploadService()
+update_manager = UpdateManager(
+    current_version=__version__,
+    data_dir=user_data_dir(),
+    is_busy=lambda: bool(service.status.get("busy")),
+)
 
 
 @app.context_processor
@@ -785,6 +792,63 @@ def status():
         "logs": logs,
         "log_generation": service.log_generation,
     })
+
+
+LOCAL_HOSTNAMES = {"127.0.0.1", "localhost"}
+
+
+@app.before_request
+def guard_update_api():
+    """Only this app's own pages may use the update API.
+
+    Another website open in the user's browser could otherwise send requests to
+    http://127.0.0.1:5000, and a rebinding attack could fake the Host header.
+    """
+    if not request.path.startswith("/api/update/"):
+        return None
+    if request.host.split(":")[0] not in LOCAL_HOSTNAMES:
+        return jsonify({"error": "Forbidden"}), 403
+    origin = request.headers.get("Origin")
+    if origin and urlparse(origin).hostname not in LOCAL_HOSTNAMES:
+        return jsonify({"error": "Forbidden"}), 403
+    return None
+
+
+@app.get("/api/update/state")
+def update_state():
+    return jsonify(update_manager.state())
+
+
+@app.post("/api/update/check")
+def update_check():
+    return jsonify(update_manager.check(manual=True))
+
+
+@app.post("/api/update/download")
+def update_download():
+    try:
+        return jsonify(update_manager.start_download()), 202
+    except UpdateError as error:
+        return jsonify({"error": str(error)}), 409
+
+
+@app.post("/api/update/install")
+def update_install():
+    try:
+        return jsonify(update_manager.install())
+    except UpdateBusy as error:
+        return jsonify({"error": str(error)}), 409
+    except UpdateError as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@app.post("/api/update/settings")
+def update_settings():
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload.get("auto_check"), bool):
+        return jsonify({"error": "auto_check must be true or false"}), 400
+    update_manager.set_auto_check(payload["auto_check"])
+    return jsonify(update_manager.state())
 
 
 @app.errorhandler(Exception)

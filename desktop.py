@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import sys
 import threading
@@ -38,13 +39,25 @@ def acquire_instance_lock() -> Optional[socket.socket]:
     return lock
 
 
-def create_windows_mutex() -> None:
-    """Named mutex so the installer can detect (and close) a running copy."""
+def create_windows_mutex():
+    """Named mutex so the installer can detect (and close) a running copy.
+
+    Returns the handle; the mutex exists only while the handle is open.
+    """
     if sys.platform != "win32":
-        return
+        return None
     import ctypes
 
-    ctypes.windll.kernel32.CreateMutexW(None, False, WINDOWS_MUTEX_NAME)
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    return kernel32.CreateMutexW(None, False, WINDOWS_MUTEX_NAME)
+
+
+def close_windows_mutex(handle) -> None:
+    if sys.platform == "win32" and handle:
+        import ctypes
+
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
 def start_server(flask_app) -> BaseWSGIServer:
@@ -100,9 +113,23 @@ def main() -> int:
     if lock is None:
         show_message(WINDOW_TITLE, "The firmware uploader is already running.")
         return 1
-    create_windows_mutex()
+    mutex = create_windows_mutex()
 
-    from app import app as flask_app, service  # imported late so the lock is taken first
+    from app import app as flask_app, service, update_manager  # imported late so the lock is taken first
+
+    def release_guards() -> None:
+        """Let the installer see that no copy is running."""
+        close_windows_mutex(mutex)
+        lock.close()
+
+    def exit_for_update() -> None:
+        try:
+            service.disconnect()
+        finally:
+            os._exit(0)
+
+    update_manager.set_hooks(release=release_guards, exit_app=exit_for_update)
+    update_manager.start_background_checks()
 
     server = start_server(flask_app)
     url = f"http://{HOST}:{server.server_port}/"
