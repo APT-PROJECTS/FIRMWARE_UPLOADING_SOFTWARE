@@ -280,27 +280,37 @@ class UpdateManager:
     def _apply_manifest(self, info: dict) -> None:
         checked = datetime.now(timezone.utc).isoformat(timespec="seconds")
         if info["entry"] is None or not is_newer(info["version"], self.current_version):
-            self._pending = None
-            self._set(state="up_to_date", latest=None, progress=0, message=None, last_checked=checked)
-            return
-        entry = info["entry"]
-        path = self._updates_dir / Path(urlparse(entry["url"]).path).name
-        self._pending = {**entry, "path": path}
-        latest = {
-            "version": info["version"],
-            "notes": info["notes"],
-            "mandatory": info["mandatory"],
-            "released": info["released"],
-            "size": entry["size"],
-        }
-        already_downloaded = path.is_file() and path.stat().st_size == entry["size"] and sha256_file(path) == entry["sha256"]
-        self._set(
-            state="ready" if already_downloaded else "available",
-            latest=latest,
-            progress=100 if already_downloaded else 0,
-            message=None,
-            last_checked=checked,
-        )
+            changes = dict(state="up_to_date", latest=None, progress=0, message=None, last_checked=checked)
+            pending, latest = None, None
+        else:
+            entry = info["entry"]
+            path = self._updates_dir / Path(urlparse(entry["url"]).path).name
+            pending = {**entry, "path": path}
+            latest = {
+                "version": info["version"],
+                "notes": info["notes"],
+                "mandatory": info["mandatory"],
+                "released": info["released"],
+                "size": entry["size"],
+            }
+            try:  # hash outside the lock: it can take a moment on a large file
+                have_file = path.is_file() and path.stat().st_size == entry["size"] and sha256_file(path) == entry["sha256"]
+            except OSError:
+                have_file = False
+            changes = dict(
+                state="ready" if have_file else "available",
+                latest=latest,
+                progress=100 if have_file else 0,
+                message=None,
+                last_checked=checked,
+            )
+        with self._lock:
+            # A check that was waiting on the network may finish after a download or
+            # install has begun; it must not reset that work back to "available".
+            if self._state["state"] in ("downloading", "ready", "installing"):
+                return
+            self._pending = pending
+            self._state.update(changes)
 
     # ---- downloading ---------------------------------------------------
     def start_download(self) -> dict:
@@ -340,6 +350,8 @@ class UpdateManager:
             self._fail_download(part, str(error))
         except (urllib.error.URLError, OSError, TimeoutError):
             self._fail_download(part, "Download failed. Check your internet connection and try again.")
+        except Exception as error:  # e.g. a connection cut mid-transfer; never leave the UI stuck on "Downloading"
+            self._fail_download(part, f"Download failed unexpectedly ({type(error).__name__}). Try again.")
 
     def _fail_download(self, part: Path, message: str) -> None:
         part.unlink(missing_ok=True)
@@ -366,10 +378,14 @@ class UpdateManager:
             raise UpdateError(message)
         try:
             self._launcher(path)
-        except OSError:
-            self._discard(path)
-            message = "Windows could not start the installer. Antivirus software may have blocked it."
-            self._set(state="error", progress=0, message=message)
+        except OSError as error:
+            # Keep the verified file so the user can retry, or run it by hand.
+            code = getattr(error, "winerror", None) or error.errno
+            message = (
+                f"Windows could not start the installer (error {code}). Security software may have "
+                f"blocked it. You can retry, or run this file yourself: {path}"
+            )
+            self._set(state="ready", message=message)
             raise UpdateError(message)
         self._set(state="installing", message="Installing update. The app will restart.")
         try:

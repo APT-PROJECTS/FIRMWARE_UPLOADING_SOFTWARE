@@ -158,6 +158,23 @@ class CheckTests(UpdaterTestCase):
         self.assertEqual(mgr.check(manual=True)["state"], "available")
         self.assertFalse(self.manager().auto_check_enabled)       # persisted
 
+    def test_slow_check_cannot_undo_a_download_that_started_meanwhile(self):
+        self.publish("1.2.0")
+        mgr = self.manager()
+        mgr.check(manual=True)                                   # state: available
+        gate, real_fetch = threading.Event(), mgr._fetch_manifest
+        mgr._fetch_manifest = lambda: (gate.wait(5), real_fetch())[1]
+        slow_check = threading.Thread(target=lambda: mgr.check(manual=True))
+        slow_check.start()
+        time.sleep(0.2)                                          # the second check is now waiting on the network
+        mgr._download = lambda: None                             # keep the state at "downloading"
+        mgr.start_download()
+        gate.set()
+        slow_check.join(5)
+        self.assertEqual(mgr.state()["state"], "downloading")    # not reset to "available"
+        with self.assertRaises(UpdateError):
+            mgr.start_download()                                 # so no second download can start
+
     def test_failed_recheck_keeps_pending_update(self):
         self.publish("1.2.0")
         mgr = self.manager()
@@ -239,20 +256,41 @@ class DownloadInstallTests(UpdaterTestCase):
         self.wait_for(mgr, "ready")
         return mgr
 
-    def test_installer_blocked_by_antivirus_gives_clear_error_and_allows_retry(self):
+    def test_blocked_installer_keeps_file_reports_real_error_and_allows_retry(self):
         mgr = self._ready_manager()
+        attempts = []
 
         def blocked(path):
-            raise OSError(225, "Operation did not complete successfully because the file contains a virus")
+            attempts.append(path)
+            error = OSError(22, "contains a virus")
+            error.winerror = 225            # what Windows reports; Python only sets it natively on Windows
+            raise error
 
         mgr._launcher = blocked
         with self.assertRaises(UpdateError) as caught:
             mgr.install()
-        self.assertIn("Antivirus", str(caught.exception))
+        self.assertIn("225", str(caught.exception))
+        self.assertIn("Security software", str(caught.exception))
         state = mgr.state()
+        self.assertEqual(state["state"], "ready")                 # still installable, no re-download needed
+        self.assertIn("225", state["message"])
+        self.assertTrue(attempts[0].is_file())                    # file kept for a manual run
+        mgr._launcher = self.launched.append                      # e.g. after the user allows it
+        mgr.install()
+        self.assertEqual(len(self.launched), 1)
+
+    def test_interrupted_download_does_not_leave_ui_stuck(self):
+        import http.client
+        from unittest import mock
+        self.publish("1.2.0")
+        mgr = self.manager()
+        mgr.check(manual=True)
+        with mock.patch("updater.urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"abc")):
+            mgr.start_download()
+            state = self.wait_for(mgr, "ready", "error")
         self.assertEqual(state["state"], "error")
-        self.assertNotIn("WinError", state["message"])
-        mgr.start_download()                                   # "Try again" downloads a fresh copy
+        self.assertIn("IncompleteRead", state["message"])
+        mgr.start_download()                                      # retry works once the network is back
         self.assertEqual(self.wait_for(mgr, "ready", "error")["state"], "ready")
 
     def test_installer_removed_by_antivirus_is_reported(self):

@@ -102,7 +102,7 @@
       ui.detail.textContent = `${state.progress || 0}%`;
     } else if (state.state === 'ready') {
       ui.title.textContent = `Update v${latest.version} is ready${required}`;
-      ui.detail.textContent = 'The app will restart. Do not unplug the controller during an update.';
+      ui.detail.textContent = state.message || 'The app will restart. Do not unplug the controller during an update.';
       ui.action.textContent = 'Install and restart';
       ui.action.dataset.step = 'install';
     } else if (state.state === 'installing') {
@@ -116,27 +116,37 @@
     }
   }
 
+  let latestRequest = 0;
+
   async function refresh() {
+    // Several refreshes can overlap (timer, button clicks). Only the newest one may
+    // update the page, otherwise an older answer arriving late shows a stale state.
+    const mine = ++latestRequest;
     let delay = SLOW_POLL_MS;
     try {
       const state = await api('/api/update/state');
+      if (mine !== latestRequest) return;
       render(state);
       if (state.state === 'downloading') delay = FAST_POLL_MS;
     } catch (error) {
       // The local server is restarting or closing; stay quiet.
+      if (mine !== latestRequest) return;
     }
     clearTimeout(timer);
     timer = setTimeout(refresh, delay);
   }
 
-  async function run(button, task) {
+  async function run(button, task, busyLabel) {
+    const original = button.textContent;
     button.disabled = true;
+    if (busyLabel) button.textContent = busyLabel;
     try {
       await task();
     } catch (error) {
       notify(error.message);
     } finally {
       button.disabled = false;
+      if (busyLabel) button.textContent = original;
       refresh();
     }
   }
@@ -145,11 +155,13 @@
     ui = build();
     if (!ui) return;
 
-    ui.action.addEventListener('click', () => run(ui.action, async () => {
-      const step = ui.action.dataset.step;
-      if (step === 'install') await api('/api/update/install', 'POST');
-      else await api('/api/update/download', 'POST');
-    }));
+    ui.action.addEventListener('click', () => {
+      const installing = ui.action.dataset.step === 'install';
+      run(ui.action, async () => {
+        await api(installing ? '/api/update/install' : '/api/update/download', 'POST');
+        if (!installing) notify('Download started.', 'success');
+      }, installing ? 'Starting installer…' : 'Starting…');
+    });
     ui.later.addEventListener('click', async () => {
       const state = await api('/api/update/state');
       dismissedVersion = state.latest && state.latest.version;
@@ -158,7 +170,9 @@
     ui.check.addEventListener('click', () => run(ui.check, async () => {
       const state = await api('/api/update/check', 'POST');
       dismissedVersion = null;
-      if (state.check_error && state.state !== 'available') notify(state.check_error);
+      if (state.latest && ['available', 'ready', 'downloading'].includes(state.state)) {
+        notify(`Update v${state.latest.version} is available.`, 'success');
+      } else if (state.check_error) notify(state.check_error);
       else if (state.state === 'up_to_date') notify('You have the latest version.', 'success');
       render(state);
     }));
