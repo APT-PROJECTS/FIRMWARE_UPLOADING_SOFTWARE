@@ -5,3 +5,8 @@ build/
 dist/
 installer/Output/
 .venv/
+# Terraform: never commit local state or provider downloads
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/crash.log
