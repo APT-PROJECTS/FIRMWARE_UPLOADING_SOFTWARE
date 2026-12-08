@@ -39,7 +39,7 @@ from urllib.parse import urljoin, urlparse
 
 # Set to the CloudFront address of latest.json once the S3 bucket exists.
 # While empty (and no environment override) update checking is switched off.
-DEFAULT_MANIFEST_URL = ""
+DEFAULT_MANIFEST_URL = "https://d2m2okviksvkdu.cloudfront.net/latest.json"
 MANIFEST_URL_ENV = "FIRMWARE_UPDATE_MANIFEST_URL"
 
 CHECK_TIMEOUT_S = 3

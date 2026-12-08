@@ -237,7 +237,7 @@ data "aws_iam_policy_document" "publisher_trust" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:ref:refs/tags/v*"]
+      values   = ["repo:APT-PROJECTS@319015870/FIRMWARE_UPLOADING_SOFTWARE@1366401314:ref:refs/tags/v*"]
     }
   }
 }
