@@ -1,0 +1,91 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main, feature/desktop-app]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and build installer
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -t .
+
+      - name: Work out version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $v = $env:GITHUB_REF_NAME -replace '^v', ''
+          } else {
+            $v = python -c "from version import __version__; print(__version__)"
+          }
+          if ($v -notmatch '^\d+(\.\d+)*$') { throw "Bad version: $v" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          .\scripts\build_windows.ps1 -Version ${{ steps.version.outputs.version }}
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: installer
+          path: installer/Output/FirmwareUploader-Setup-${{ steps.version.outputs.version }}.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish to AWS
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      BUCKET: ${{ vars.RELEASE_BUCKET }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: installer
+          path: out
+
+      - name: Create latest.json
+        run: |
+          python3 scripts/make_manifest.py "out/FirmwareUploader-Setup-$VERSION.exe" \
+            --version "$VERSION" --out out/latest.json
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Installer goes first, so latest.json never points to a missing file.
+      - name: Upload release
+        run: |
+          aws s3 cp "out/FirmwareUploader-Setup-$VERSION.exe" "s3://$BUCKET/releases/"
+          aws s3 cp out/latest.json "s3://$BUCKET/releases/latest.json" --cache-control no-cache
+          aws cloudfront create-invalidation --distribution-id "${{ vars.CF_DIST_ID }}" --paths "/latest.json"
